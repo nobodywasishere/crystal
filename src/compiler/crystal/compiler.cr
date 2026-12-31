@@ -682,29 +682,31 @@ module Crystal
       return unless @progress_tracker.stats?
       return unless units
 
-      reused = units.count(&.reused_previous_compilation?)
-      units.sort_by! { |unit| -unit.compilation_time }
+      compiled = units.reject(&.reused_previous_compilation?)
+      reused = units.size - compiled.size
 
       puts
       puts "Codegen (bc+obj):"
-      case reused
-      when units.size
+      if compiled.empty?
         puts " - all previous .o files were reused"
-      when .zero?
+        return
+      end
+
+      compiled.sort_by! { |unit| -unit.compilation_time }
+      if reused.zero?
         puts " - no previous .o files were reused"
         puts
         puts "Top 10 slowest modules:"
-        units.first(10).each do |unit|
-          puts " - #{unit.compilation_time} #{unit.original_name} (#{unit.name}.bc)"
-        end
+        compiled = compiled.first(10)
       else
         puts " - #{reused}/#{units.size} .o files were reused"
         puts
         puts "These modules were not reused:"
-        units.each do |unit|
-          next if unit.reused_previous_compilation?
-          puts " - #{unit.compilation_time} #{unit.original_name} (#{unit.name}.bc)"
-        end
+      end
+
+      compiled.each do |unit|
+        cache_file = " (#{unit.name}.bc)" unless @cross_compile
+        puts " - #{unit.compilation_time} #{unit.original_name}#{cache_file}"
       end
     end
 
