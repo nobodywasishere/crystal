@@ -3,8 +3,8 @@ require "./visitor"
 
 module Crystal
   class ASTNode
-    def to_s(io : IO, macro_expansion_pragmas = nil, emit_doc = false, emit_location_pragmas : Bool = false) : Nil
-      visitor = ToSVisitor.new(io, macro_expansion_pragmas: macro_expansion_pragmas, emit_doc: emit_doc, emit_location_pragmas: emit_location_pragmas)
+    def to_s(io : IO, macro_expansion_pragmas = nil, emit_doc = false) : Nil
+      visitor = ToSVisitor.new(io, macro_expansion_pragmas: macro_expansion_pragmas, emit_doc: emit_doc)
       self.accept visitor
     end
   end
@@ -31,12 +31,18 @@ module Crystal
       BLOCK_ARG
     end
 
-    def initialize(@str = IO::Memory.new, @macro_expansion_pragmas = nil, @emit_doc = false, @emit_location_pragmas : Bool = false)
+    def initialize(@str = IO::Memory.new, @macro_expansion_pragmas = nil, @emit_doc = false)
       @indent = 0
       @inside_macro = 0
     end
 
     def visit_any(node)
+      # NOTE: Widening type to reduce code duplication (#18183)
+      emit_node_metadata(node.as(ASTNode))
+      true
+    end
+
+    private def emit_node_metadata(node)
       if @emit_doc && (doc = node.doc) && !doc.empty?
         doc.each_line(chomp: true) do |line|
           @str << "# "
@@ -50,8 +56,6 @@ module Crystal
         pragmas = macro_expansion_pragmas[@str.pos.to_i32] ||= [] of Lexer::LocPragma
         pragmas << Lexer::LocSetPragma.new(filename, loc.line_number, loc.column_number)
       end
-
-      true
     end
 
     private def write_extra_newlines(first_node_location : Location?, second_node_location : Location?) : Nil
@@ -323,12 +327,6 @@ module Crystal
       false
     end
 
-    private def emit_loc_pragma(for location : Location?) : Nil
-      if @emit_location_pragmas && (loc = location) && (filename = loc.filename).is_a?(String)
-        @str << %(#<loc:"#{filename}",#{loc.line_number},#{loc.column_number}>)
-      end
-    end
-
     def visit(node : If)
       if node.ternary?
         node.cond.accept self
@@ -339,15 +337,10 @@ module Crystal
         return false
       end
 
-      self.emit_loc_pragma node.location
-
       while true
         @str << "if "
         node.cond.accept self
         newline
-
-        self.emit_loc_pragma node.then.location
-
         accept_with_indent(node.then)
         append_indent
 
@@ -363,44 +356,27 @@ module Crystal
       unless else_node.nop?
         @str << "else"
         newline
-
-        self.emit_loc_pragma node.else.location
-
         accept_with_indent(node.else)
         append_indent
       end
-
-      self.emit_loc_pragma node.end_location
 
       @str << "end"
       false
     end
 
     def visit(node : Unless)
-      self.emit_loc_pragma node.location
-
       @str << "unless "
       node.cond.accept self
       newline
-
-      self.emit_loc_pragma node.then.location
-
       accept_with_indent(node.then)
       unless node.else.nop?
         append_indent
         @str << "else"
         newline
-
-        self.emit_loc_pragma node.else.location
-
         accept_with_indent(node.else)
       end
       append_indent
-
-      self.emit_loc_pragma node.end_location
-
       @str << "end"
-
       false
     end
 

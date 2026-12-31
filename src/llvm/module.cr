@@ -49,18 +49,11 @@ class LLVM::Module
   end
 
   def new_builder : Builder
-    builder =
-      {% if LibLLVM::IS_LT_240 %}
-        Builder.new(LibLLVM.create_builder_in_context(@context))
-      {% else %}
-        Builder.new(LibLLVM.create_builder_for_module(self))
-      {% end %}
-
-    # FIXME: dispose in `LLVM::Module` itself (#13952), or simply let
-    # `Builder#finalize` do the work
-    @context.@builders << builder
-
-    builder
+    {% if LibLLVM::IS_LT_240 %}
+      Builder.new(LibLLVM.create_builder_in_context(@context), @context)
+    {% else %}
+      Builder.new(LibLLVM.create_builder_for_module(self), self)
+    {% end %}
   end
 
   def add_flag(module_flag : LibLLVM::ModuleFlagBehavior, key : String, val : Int32)
@@ -120,20 +113,12 @@ class LLVM::Module
     self
   end
 
-  {% unless LibLLVM::IS_LT_170 %}
-    @[Deprecated("The legacy pass manager was removed in LLVM 17. Use `LLVM::PassBuilderOptions` instead")]
-  {% end %}
-  def new_function_pass_manager
-    FunctionPassManager.new LibLLVM.create_function_pass_manager_for_module(self)
-  end
-
   def ==(other : self)
     @unwrap == other.@unwrap
   end
 
   def to_s(io : IO) : Nil
     LLVM.to_io(LibLLVM.print_module_to_string(self), io)
-    self
   end
 
   def to_unsafe

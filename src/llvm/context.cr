@@ -5,7 +5,6 @@ class LLVM::Context
 
   def initialize(@unwrap : LibLLVM::ContextRef, @dispose_on_finalize = true)
     @disposed = false
-    @builders = [] of LLVM::Builder
   end
 
   def new_module(name : String) : Module
@@ -14,10 +13,7 @@ class LLVM::Context
 
   @[Deprecated("Use `LLVM::Module#new_builder` instead")]
   def new_builder : Builder
-    # builder = Builder.new(LibLLVM.create_builder_in_context(self), self)
-    builder = Builder.new(LibLLVM.create_builder_in_context(self))
-    @builders << builder
-    builder
+    Builder.new(LibLLVM.create_builder_in_context(self), self)
   end
 
   def void : Type
@@ -81,19 +77,12 @@ class LLVM::Context
   end
 
   def pointer(address_space = 0) : Type
-    {% if LibLLVM::IS_LT_150 %}
-      {% raise "Opaque pointers are only supported on LLVM 15.0 or above" %}
-    {% else %}
-      Type.new LibLLVM.pointer_type_in_context(self, address_space)
-    {% end %}
+    Type.new LibLLVM.pointer_type_in_context(self, address_space)
   end
 
+  @[Deprecated("Use `#pointer` instead")]
   def void_pointer(address_space = 0) : Type
-    {% if LibLLVM::IS_LT_150 %}
-      int8.pointer(address_space)
-    {% else %}
-      pointer(address_space)
-    {% end %}
+    pointer(address_space)
   end
 
   def struct(name : String, packed = false, &) : Type
@@ -128,41 +117,36 @@ class LLVM::Context
     Value.new LibLLVM.const_struct_in_context(self, (values.to_unsafe.as(LibLLVM::ValueRef*)), values.size, packed ? 1 : 0)
   end
 
+  def enum_attribute(kind : AttributeKind, value : UInt64 = 0_u64) : AttributeWrapper
+    AttributeWrapper.new LibLLVM.create_enum_attribute(self, kind, value)
+  end
+
+  def string_attribute(kind : String, value : String) : AttributeWrapper
+    AttributeWrapper.new LibLLVM.create_string_attribute(self, kind, kind.bytesize, value, value.bytesize)
+  end
+
+  def type_attribute(kind : AttributeKind, value : Type) : AttributeWrapper
+    AttributeWrapper.new LibLLVM.create_type_attribute(self, kind, value)
+  end
+
   def metadata_string(value : String) : Metadata
-    {% if LibLLVM::IS_LT_90 %}
-      Metadata.new LibLLVM.value_as_metadata(LibLLVM.md_string_in_context(self, value, value.bytesize))
-    {% else %}
-      Metadata.new LibLLVM.md_string_in_context2(self, value, value.bytesize)
-    {% end %}
+    Metadata.new LibLLVM.md_string_in_context2(self, value, value.bytesize)
   end
 
   @[Deprecated("Use `#metadata_string` instead")]
   def md_string(value : String) : Value
-    {% if LibLLVM::IS_LT_90 %}
-      LLVM::Value.new LibLLVM.md_string_in_context(self, value, value.bytesize)
-    {% else %}
-      metadata = LibLLVM.md_string_in_context2(self, value, value.bytesize)
-      LLVM::Value.new LibLLVM.metadata_as_value(self, metadata)
-    {% end %}
+    metadata = LibLLVM.md_string_in_context2(self, value, value.bytesize)
+    LLVM::Value.new LibLLVM.metadata_as_value(self, metadata)
   end
 
   def metadata_node(values : Array(Metadata)) : Metadata
-    {% if LibLLVM::IS_LT_90 %}
-      value = LibLLVM.md_node_in_context(self, values.map { |v| LibLLVM.metadata_as_value(self, v) }, values.size)
-      Metadata.new LibLLVM.value_as_metadata(value)
-    {% else %}
-      Metadata.new LibLLVM.md_node_in_context2(self, values.to_unsafe.as(LibLLVM::MetadataRef*), values.size)
-    {% end %}
+    Metadata.new LibLLVM.md_node_in_context2(self, values.to_unsafe.as(LibLLVM::MetadataRef*), values.size)
   end
 
   @[Deprecated("Use `#metadata_node` instead")]
   def md_node(values : Array(Value)) : Value
-    {% if LibLLVM::IS_LT_90 %}
-      Value.new LibLLVM.md_node_in_context(self, values.to_unsafe.as(LibLLVM::ValueRef*), values.size)
-    {% else %}
-      metadata = LibLLVM.md_node_in_context2(self, values.map { |value| LibLLVM.value_as_metadata(value) }, values.size)
-      Value.new LibLLVM.metadata_as_value(self, metadata)
-    {% end %}
+    metadata = LibLLVM.md_node_in_context2(self, values.map { |value| LibLLVM.value_as_metadata(value) }, values.size)
+    Value.new LibLLVM.metadata_as_value(self, metadata)
   end
 
   def metadata_to_value(metadata : Metadata) : Value
@@ -189,8 +173,6 @@ class LLVM::Context
     return unless @dispose_on_finalize
     return if @disposed
     @disposed = true
-
-    @builders.each &.dispose
 
     LibLLVM.dispose_context(self)
   end

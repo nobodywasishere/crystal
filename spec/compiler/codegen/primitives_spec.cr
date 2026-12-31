@@ -111,7 +111,7 @@ describe "Code gen: primitives" do
     end
 
     it "codegens 1.to_f" do
-      run(%(require "prelude"; 1.to_f)).to_f64.should eq(1.0)
+      run(%(1.to_f)).to_f64.should eq(1.0)
     end
 
     it "skips bounds checking when to_i produces same type" do
@@ -305,11 +305,9 @@ describe "Code gen: primitives" do
   end
 
   it "codegens `llvm.prefetch.*` from a non-main LLVM module (#17636)" do
-    p0 = {% if LibLLVM::IS_LT_150 %} "p0i8" {% else %} "p0" {% end %}
-
     compile(<<-CRYSTAL)
       lib Intrinsics
-        fun prefetch = "llvm.prefetch.#{p0}"(address : Void*, rw : Int32, locality : Int32, cache_type : Int32)
+        fun prefetch = "llvm.prefetch.p0"(address : Void*, rw : Int32, locality : Int32, cache_type : Int32)
       end
 
       class Foo
@@ -328,6 +326,12 @@ describe "Code gen: primitives" do
       end
 
       Foo.new.crystal_type_id == Foo.crystal_instance_type_id
+      CRYSTAL
+  end
+
+  it "gets crystal class instance type id of `Class`" do
+    run(<<-CRYSTAL).to_b.should be_true
+      Class.crystal_instance_type_id == Class.crystal_type_id
       CRYSTAL
   end
 
@@ -437,9 +441,8 @@ describe "Code gen: primitives" do
             list = VaList.new
             list.next(Int32)
             CRYSTAL
-          type = {% if LibLLVM::IS_LT_150 %} "%VaList*" {% else %} "ptr" {% end %}
           str = mod.to_s
-          str.should contain("va_arg #{type} %list")
+          str.should contain("va_arg ptr %list")
         end
       {% end %}
 

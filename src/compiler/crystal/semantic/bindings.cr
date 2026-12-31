@@ -172,7 +172,8 @@ module Crystal
       return if @type.same?(type) || (!type && !@type)
 
       set_type(type)
-      notify_observers
+      # NOTE: Widening type to reduce code duplication (#18183)
+      self.as(ASTNode).notify_observers
       @type
     end
 
@@ -240,7 +241,7 @@ module Crystal
     end
 
     def remove_observer(observer)
-      @observers.try &.reject! &.same?(observer)
+      @observers.reject! &.same?(observer)
     end
 
     def set_enclosing_call(enclosing_call)
@@ -262,9 +263,10 @@ module Crystal
     end
 
     def notify_observers
-      @observers.try &.each &.update self
+      # NOTE: Widening type to reduce code duplication (#18183)
+      @observers.each &.update self.as(ASTNode)
       @enclosing_call.try &.recalculate
-      @observers.try &.each &.propagate
+      @observers.each &.propagate
       @enclosing_call.try &.propagate
     end
 
@@ -294,7 +296,8 @@ module Crystal
     def propagate
       if @dirty
         @dirty = false
-        notify_observers
+        # NOTE: Widening type to reduce code duplication (#18183)
+        self.as(ASTNode).notify_observers
       end
     end
 
@@ -450,6 +453,12 @@ module Crystal
   end
 
   class Cast
+    include HierarchyObserver
+
+    def on_new_subclass
+      update
+    end
+
     property? upcast = false
 
     def update(from = nil)
@@ -479,6 +488,8 @@ module Crystal
       @upcast = false
 
       if obj_type && !(obj_type.pointer? || to_type.pointer?)
+        observe_hierarchy(obj_type)
+        observe_hierarchy(to_type)
         filtered_type = obj_type.filter_by(to_type)
 
         # If the filtered type didn't change it means that an
@@ -506,6 +517,12 @@ module Crystal
   end
 
   class NilableCast
+    include HierarchyObserver
+
+    def on_new_subclass
+      update
+    end
+
     property? upcast = false
     getter! non_nilable_type : Type
 
@@ -536,6 +553,8 @@ module Crystal
       @upcast = false
 
       if obj_type
+        observe_hierarchy(obj_type)
+        observe_hierarchy(to_type)
         filtered_type = obj_type.filter_by(to_type)
 
         # If the filtered type didn't change it means that an

@@ -17,6 +17,8 @@ class Crystal::Repl::Compiler
       primitive_convert(node, body, owner, checked: true)
     when "binary"
       primitive_binary(node, body, owner)
+    when "unary"
+      primitive_unary(node, body, owner)
     when "pointer_new"
       accept_call_members(node)
       return false unless @wants_value
@@ -107,7 +109,7 @@ class Crystal::Repl::Compiler
         discard_value obj
         return unless @wants_value
 
-        put_type type, node: node
+        put_type type.metaclass, node: node
       end
     when "object_crystal_type_id"
       unless @wants_value
@@ -115,29 +117,61 @@ class Crystal::Repl::Compiler
         return
       end
 
-      if owner.is_a?(VirtualMetaclassType)
+      type = obj ? obj.type.remove_indirection : scope
+
+      case type
+      when VirtualType
+        request_obj_or_self_and_cast_if_needed(node, obj, owner)
+        put_class aligned_sizeof_type(type), false, node: node
+      when UnionType
+        request_obj_or_self_and_cast_if_needed(node, obj, owner)
+        put_class aligned_sizeof_type(type), true, node: node
+      when VirtualMetaclassType
         # For a virtual metaclass type, the value is already an int
         # that's exactly the crystal_type_id, so there's nothing else to do.
-        if obj
-          request_obj_and_cast_if_needed(obj, owner)
-        else
-          put_self node: node
-        end
+        request_obj_or_self_and_cast_if_needed(node, obj, owner)
       else
-        put_i32 type_id(owner), node: node
+        discard_value obj if obj
+        put_type type, node: node
+      end
+    when "class_crystal_instance_type_name"
+      unless @wants_value
+        discard_value obj if obj
+        return
+      end
+
+      type = obj ? obj.type : scope
+
+      case type
+      when VirtualMetaclassType
+        request_obj_or_self_and_cast_if_needed(node, obj, owner)
+        put_instance_type_name node: node
+      when @context.program.class_type
+        # consider Class to be its own instance type here, so that things like
+        # `Class.name` work correctly
+        # TODO: do this in semantic (#11112)
+        discard_value obj if obj
+        put_string type.to_s, node: node
+      else
+        discard_value obj if obj
+        put_string type.instance_type.to_s, node: node
       end
     when "class_crystal_instance_type_id"
-      type =
-        if obj
-          discard_value(obj)
-          obj.type
-        else
-          scope
-        end
+      unless @wants_value
+        discard_value obj if obj
+        return
+      end
 
-      return unless @wants_value
+      type = obj ? obj.type : scope
 
-      put_i32 type_id(type.instance_type), node: node
+      case type
+      when VirtualMetaclassType
+        request_obj_or_self_and_cast_if_needed(node, obj, owner)
+        put_instance_type node: node
+      else
+        discard_value obj if obj
+        put_type type.instance_type, node: node
+      end
     when "allocate"
       type =
         if obj
@@ -590,6 +624,12 @@ class Crystal::Repl::Compiler
     when "interpreter_libm_exp2_f64"
       accept_call_args(node)
       libm_exp2_f64 node: node
+    when "interpreter_libm_fabs_f32"
+      accept_call_args(node)
+      libm_fabs_f32 node: node
+    when "interpreter_libm_fabs_f64"
+      accept_call_args(node)
+      libm_fabs_f64 node: node
     when "interpreter_libm_floor_f32"
       accept_call_args(node)
       libm_floor_f32 node: node
@@ -882,6 +922,39 @@ class Crystal::Repl::Compiler
     in {.f64?, .u128?}  then checked ? f64_to_u128(node: node) : f64_to_i128_bang(node: node)
     in {.f64?, .f32?}   then checked ? f64_to_f32(node: node) : f64_to_f32_bang(node: node)
     in {.f64?, .f64?}   then nop
+    end
+  end
+
+  private def primitive_unary(node, body, owner)
+    unless @wants_value
+      accept_call_members(node)
+      return
+    end
+
+    case node.name
+    when "-"
+      primitive_unary_float_neg(node, body, owner)
+    else
+      node.raise "BUG: missing handling of unary op #{node.name}"
+    end
+  end
+
+  private def primitive_unary_float_neg(node : ASTNode, body, owner : Type)
+    obj = node.obj.not_nil!
+
+    obj_type = owner
+
+    obj_kind = integer_or_float_kind(obj_type).not_nil!
+
+    obj.accept self
+
+    case obj_kind
+    when .f32?
+      neg_f32(node: node)
+    when .f64?
+      neg_f64(node: node)
+    else
+      node.raise "BUG: missing handling of unary float neg with type #{obj_type}"
     end
   end
 

@@ -63,20 +63,6 @@ module Crystal
       @debug_files_per_module[@llvm_mod] ||= {} of DebugFilename => LLVM::Metadata
     end
 
-    private def current_debug_file
-      # These debug files are only used for `DIBuilder#create_union_type`, even
-      # though they are unneeded here, just as struct types don't need a file;
-      # LLVM 12 or below produces an assertion failure that is now removed
-      # (https://github.com/llvm/llvm-project/commit/ad60802a7187aa39b0374536be3fa176fe3d6256)
-      {% if LibLLVM::IS_LT_130 %}
-        filename = @current_debug_location.try(&.filename) || "??"
-        debug_files_cache[filename] ||= begin
-          file, dir = file_and_dir(filename)
-          di_builder.create_file(file, dir)
-        end
-      {% end %}
-    end
-
     def get_debug_type(type, original_type : Type)
       type = type.remove_indirection
       debug_type_cache[original_type] ||= create_debug_type(type, original_type)
@@ -143,7 +129,7 @@ module Crystal
 
       size = @program.target_machine.data_layout.size_in_bits(struct_type)
       if type.extern_union?
-        debug_type = di_builder.create_union_type(nil, original_type.to_s, current_debug_file, 0, size, size, LLVM::DIFlags::Zero, element_types)
+        debug_type = di_builder.create_union_type(nil, original_type.to_s, nil, 0, size, size, LLVM::DIFlags::Zero, element_types)
       else
         debug_type = di_builder.create_struct_type(nil, original_type.to_s, nil, 0, size, size, LLVM::DIFlags::Zero, nil, element_types)
         unless type.struct?
@@ -182,7 +168,7 @@ module Crystal
 
       size = @program.target_machine.data_layout.size_in_bits(struct_type.struct_element_types[is_struct ? 0 : 1])
       offset = @program.target_machine.data_layout.offset_of_element(struct_type, 1) * 8u64
-      debug_type = di_builder.create_union_type(nil, "", current_debug_file, 0, size, size, LLVM::DIFlags::Zero, element_types)
+      debug_type = di_builder.create_union_type(nil, "", nil, 0, size, size, LLVM::DIFlags::Zero, element_types)
       unless is_struct
         element_types.clear
         element_types << di_builder.create_member_type(nil, "type_id", nil, 0, 32, 32, 0, LLVM::DIFlags::Zero, get_debug_type(@program.uint32))
@@ -210,7 +196,7 @@ module Crystal
       end
 
       size = @program.target_machine.data_layout.size_in_bits(struct_type)
-      debug_type = di_builder.create_union_type(nil, original_type.to_s, current_debug_file, 0, size, size, LLVM::DIFlags::Zero, element_types)
+      debug_type = di_builder.create_union_type(nil, original_type.to_s, nil, 0, size, size, LLVM::DIFlags::Zero, element_types)
       di_builder.replace_temporary(tmp_debug_type, debug_type)
       debug_type
     end
@@ -385,12 +371,7 @@ module Crystal
       var = yield scope, file, location.line_number, debug_type
 
       if offset != 0
-        expr =
-          {% if LibLLVM::IS_LT_140 %}
-            di_builder.create_expression(Int64.static_array(DW_OP_plus_uconst, offset), 2)
-          {% else %}
-            di_builder.create_expression(UInt64.static_array(DW_OP_plus_uconst, offset), 2)
-          {% end %}
+        expr = di_builder.create_expression(UInt64.static_array(DW_OP_plus_uconst, offset), 2)
       else
         expr = di_builder.create_expression(nil, 0)
       end
@@ -464,7 +445,7 @@ module Crystal
     end
 
     def get_current_debug_scope(location)
-      if context.fun.name == MAIN_NAME
+      if context.fun.to_unsafe == @main.to_unsafe
         main_scopes = (@main_scopes ||= {} of {String, String} => LLVM::Metadata)
         file, dir = file_and_dir(location.filename)
         main_scope = main_scopes[{file, dir}] ||= begin
@@ -514,6 +495,22 @@ module Crystal
       return unless scope = get_current_debug_scope(location)
 
       builder.set_current_debug_location(di_builder.create_debug_location(0, 0, scope), di_builder.context)
+    end
+
+    # If the last expression of a def has no code on its own line, like a literal or local variable, set it to the epilogue's location.
+    # Otherwise there is no location to use.
+    def set_epilogue_debug_location(body : ASTNode)
+      last_expression = body
+      while last_expression.is_a?(Expressions) && (expression = last_expression.expressions.last?)
+        last_expression = expression
+      end
+
+      case last_expression
+      when NilLiteral, BoolLiteral, CharLiteral, StringLiteral, NumberLiteral, SymbolLiteral, Var, InstanceVar
+        return set_current_debug_location(last_expression) if last_expression.location
+      end
+
+      set_artificial_debug_location
     end
 
     def clear_current_debug_location

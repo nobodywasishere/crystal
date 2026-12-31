@@ -96,6 +96,11 @@ abstract class Crystal::EventLoop
     # Called once before *scheduler* is shut down. Optional hook.
     def unregister(scheduler : Fiber::ExecutionContext::Scheduler) : Nil
     end
+
+    # Called once before the current execution context is shut down.
+    # Optional hook. Musn't raise.
+    def close : Nil
+    end
   {% end %}
 
   # Blocks the current scheduler until all the pending events have completed.
@@ -120,23 +125,12 @@ abstract class Crystal::EventLoop
   # Suspend the current fiber for *duration*.
   abstract def sleep(duration : Time::Span) : Nil
 
-  # Create a new resume event for a fiber.
+  # Suspends the current fiber until the absolute *deadline* is reached (as per
+  # the monotonic clock). Must resolve the timeout using `Fiber.try_cancel?` and
+  # *token* before resuming the fiber.
   #
-  # NOTE: optional.
-  def create_resume_event(fiber : Fiber) : Event
-    raise NotImplementedError.new("#{self.class.name}#create_resume_event(fiber)")
-  end
-
-  # Creates a timeout_event.
-  abstract def create_timeout_event(fiber : Fiber) : Event
-
-  module Event
-    # Frees the event.
-    abstract def free : Nil
-
-    # Adds a new timeout to this event.
-    abstract def add(timeout : Time::Span, timeout_select_action : Channel::TimeoutAction? = nil) : Nil
-  end
+  # Returns true if the timer expired, false if it was canceled.
+  abstract def timeout(deadline : Time::Instant, token : Fiber::CancelationToken) : Bool
 end
 
 require "./event_loop/file_descriptor"

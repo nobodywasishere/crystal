@@ -130,7 +130,7 @@ module Crystal
           @str << " end" if is_yield
           (macro_expansion_pragmas[@str.pos.to_i32] ||= [] of Lexer::LocPragma) << Lexer::LocPopPragma.new
         else
-          @last.to_s(@str, emit_location_pragmas: !!@program.interpreted_node_hook)
+          @last.to_s(@str)
         end
       end
 
@@ -143,14 +143,8 @@ module Crystal
     end
 
     def visit(node : MacroVerbatim)
-      exp = node.exp
-      if exp.is_a?(Expressions)
-        exp.expressions.each do |subexp|
-          subexp.to_s(@str, emit_location_pragmas: !!@program.interpreted_node_hook)
-        end
-      else
-        exp.to_s(@str, emit_location_pragmas: !!@program.interpreted_node_hook)
-      end
+      # Outputting the source as written keeps its lines in the expansion, so that locations map back to the source.
+      @str << node.source
       false
     end
 
@@ -672,15 +666,23 @@ module Crystal
     def visit(node : Splat)
       warnings.add_warning(node, "Deprecated use of splat operator. Use `#splat` instead")
       node.exp.accept self
-      @last = @last.interpret("splat", [] of ASTNode, nil, nil, self, node.location)
+      @last = interpret_splat("splat", node.location)
       false
     end
 
     def visit(node : DoubleSplat)
       warnings.add_warning(node, "Deprecated use of double splat operator. Use `#double_splat` instead")
       node.exp.accept self
-      @last = @last.interpret("double_splat", [] of ASTNode, nil, nil, self, node.location)
+      @last = interpret_splat("double_splat", node.location)
       false
+    end
+
+    private def interpret_splat(method, location)
+      # NOTE: Widening type to reduce code duplication (#18183)
+      # Match the argument types of ordinary macro calls.
+      named_args = nil.as(Hash(String, ASTNode)?)
+      block = nil.as(Block?)
+      @last.interpret(method, [] of ASTNode, named_args, block, self, location)
     end
 
     def visit(node : IsA)

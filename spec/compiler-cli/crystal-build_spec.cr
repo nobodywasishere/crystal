@@ -6,7 +6,7 @@ describe "`crystal build`" do
       fixture = fixture_path("empty-hello-world.cr")
 
       # Build the program
-      Process.capture_result(crystal, "build", "--prelude=empty", "-o", output_path, fixture)
+      crystal("build", "--prelude=empty", "-o", output_path, fixture)
         .should(be_success)
 
       File::Info.executable?(output_path).should be_true
@@ -22,7 +22,7 @@ describe "`crystal build`" do
     with_temp_executable "hello-world-release" do |output_path|
       fixture = fixture_path("hello-world.cr")
 
-      Process.capture_result(crystal, "build", "--release", "-o", output_path, fixture)
+      crystal("build", "--release", "-o", output_path, fixture)
         .should(be_success)
 
       File::Info.executable?(output_path).should be_true
@@ -34,22 +34,34 @@ describe "`crystal build`" do
   end
 
   it "syntax error" do
-    Process.capture_result(crystal, "build", fixture_path("syntax-error.cr.txt"))
+    crystal("build", fixture_path("syntax-error.cr.txt"))
       .should(be_failure(1))
       .error.should(contain("Error: Unterminated string literal"))
   end
 
   it "semantic error" do
-    Process.capture_result(crystal, "build", fixture_path("semantic-error.cr"))
+    crystal("build", fixture_path("semantic-error.cr"))
       .should(be_failure(1))
       .error.should(contain("Error: undefined method 'frobulate' for Int32"))
+  end
+
+  it "cross-compiles with explicit output filename" do
+    with_tempfile "hello-world.o" do |output_path|
+      fixture = fixture_path("empty-hello-world.cr")
+
+      crystal("build", "--prelude=empty", "--cross-compile", "-o", output_path, fixture)
+        .should(be_success)
+
+      File.exists?(output_path).should be_true
+      File::Info.executable?(output_path).should be_false
+    end
   end
 
   it "reports nonzero codegen timings when cross-compiling" do
     with_tempfile "cross_codegen_stats.cr", "cross_codegen_stats.o" do |source, output_path|
       File.write source, "puts 1"
 
-      result = Process.capture_result(crystal, "build", "--cross-compile", "--stats", "-o", output_path, source)
+      result = crystal("build", "--cross-compile", "--stats", "-o", output_path, source)
       result.should(be_success)
       result.output.should(contain("Top 10 slowest modules:"))
       timing = result.output.match(/ - ([\d:.]+) _main /).should_not be_nil
@@ -76,7 +88,7 @@ describe "`crystal build`" do
         CRYSTAL
 
       with_temp_executable "codegen_stats" do |output_path|
-        result = Process.capture_result(crystal, "build", "--stats", "--threads=2", "-o", output_path, source)
+        result = crystal("build", "--stats", "--threads=2", "-o", output_path, source)
         result.should(be_success)
         result.output.should(contain("Top 10 slowest modules:"))
       end

@@ -1601,8 +1601,6 @@ class Crystal::Repl::Compiler < Crystal::Visitor
   def visit(node : Cast)
     request_value node.obj
 
-    # TODO: check @wants_value in these branches
-
     obj_type = node.obj.type
     to_type = node.to.type.virtual_type
 
@@ -1615,10 +1613,8 @@ class Crystal::Repl::Compiler < Crystal::Visitor
       nop
     elsif obj_type.nil_type? && to_type.pointer?
       # Cast from nil to Void* produces a null pointer
-      if @wants_value
-        pop aligned_sizeof_type(obj_type), node: nil
-        put_i64 0, node: nil
-      end
+      pop aligned_sizeof_type(obj_type), node: nil
+      put_i64 0, node: nil
     elsif obj_type.pointer? && to_type.reference_like?
       # Cast from pointer to reference is nop
       nop
@@ -1650,7 +1646,9 @@ class Crystal::Repl::Compiler < Crystal::Visitor
         ] of ASTNode,
         global: true,
       )
-      @context.program.semantic(call)
+      # Resolve the synthetic call in the already analyzed program. Running
+      # full semantic analysis here would recheck every type for each cast.
+      @context.program.visit_main(call, process_finished_hooks: true)
 
       target_def = call.target_def
 
@@ -1669,7 +1667,11 @@ class Crystal::Repl::Compiler < Crystal::Visitor
       else
         pop aligned_sizeof_type(obj_type), node: nil
       end
+
+      return false
     end
+
+    pop aligned_sizeof_type(node), node: nil unless @wants_value
 
     false
   end
@@ -2152,7 +2154,7 @@ class Crystal::Repl::Compiler < Crystal::Visitor
 
     # If the block is captured there's an extra argument
     if block && block.fun_literal
-      args_bytesize += sizeof(Proc(Void))
+      args_bytesize += sizeof(Proc(Nil))
     end
 
     # See line 19 in codegen call
@@ -3372,16 +3374,7 @@ class Crystal::Repl::Compiler < Crystal::Visitor
   end
 
   private def put_string(value : String, *, node : ASTNode?)
-    cached_string = @context.program.string_pool.get(value)
-
-    # Compute size so that it's also available on the program.
-    # TODO: maybe we shouldn't use these strings for the interpreted
-    # program and instead put memory for them somehow that would
-    # match their actual memory representation (for example the TYPE_ID
-    # might not match)
-    cached_string.size
-
-    put_i64 cached_string.object_id.unsafe_as(Int64), node: node
+    put_i64 @context.cache_string(value).to_i64!, node: node
   end
 
   private def put_type(type : Type, *, node : ASTNode?)
@@ -3500,7 +3493,7 @@ class Crystal::Repl::Compiler < Crystal::Visitor
   # is in the bytecode. Once we know where we have to jump, we modify the
   # bytecode to patch it with the correct jump offset.
   private def patch_jump(offset : Int32)
-    (@instructions.instructions.to_unsafe + offset).as(Int32*).value = instructions_index
+    CompiledInstructions.write(@instructions.instructions.to_unsafe + offset, instructions_index)
   end
 
   # After we emit bytecode for a branch or jump, the last four bytes

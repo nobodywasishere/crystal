@@ -3,6 +3,8 @@ require "../types"
 require "./type_lookup"
 
 class Crystal::Call
+  include HierarchyObserver
+
   property! scope : Type
   property with_scope : Type?
   property! parent_visitor : MainVisitor
@@ -113,7 +115,7 @@ class Crystal::Call
 
   def lookup_matches
     lookup_matches(with_autocast: false)
-  rescue ex : RetryLookupWithLiterals
+  rescue RetryLookupWithLiterals
     lookup_matches(with_autocast: true)
   end
 
@@ -188,11 +190,16 @@ class Crystal::Call
   end
 
   def lookup_matches_without_splat(arg_types, named_args_types, with_autocast)
+    # Restrictions can narrow an argument to the currently instantiated members
+    # of its hierarchy, even when the receiver and argument identities are stable.
+    arg_types.each { |type| observe_hierarchy(type) }
+    named_args_types.try &.each { |arg| observe_hierarchy(arg.type) }
+
     if obj = @obj
       lookup_matches_in(obj.type, arg_types, named_args_types, with_autocast: with_autocast)
-    elsif name == "super"
+    elsif super?
       lookup_super_matches(arg_types, named_args_types, with_autocast: with_autocast)
-    elsif name == "previous_def"
+    elsif previous_def?
       lookup_previous_def_matches(arg_types, named_args_types, with_autocast: with_autocast)
     elsif with_scope = @with_scope
       lookup_matches_with_scope_in with_scope, arg_types, named_args_types, with_autocast: with_autocast
@@ -218,7 +225,7 @@ class Crystal::Call
   end
 
   def lookup_matches_in(owner : NonGenericModuleType | GenericModuleInstanceType | GenericType, arg_types, named_args_types, self_type = nil, def_name = self.name, search_in_parents = true, with_autocast = false)
-    attach_subclass_observer owner
+    subscribe_to_hierarchy(owner)
 
     including_types = owner.including_types
     if including_types
@@ -307,7 +314,7 @@ class Crystal::Call
 
     instance_type = owner.instance_type
     if instance_type.is_a?(VirtualType)
-      attach_subclass_observer instance_type.base_type
+      subscribe_to_hierarchy(instance_type.base_type)
     end
 
     instantiate signature, matches, owner, self_type, with_autocast
@@ -371,7 +378,7 @@ class Crystal::Call
     matches.each do |match|
       check_visibility match
 
-      yield_vars, block_arg_type = match_block_arg(match)
+      yield_vars, block_arg_type = match_block_arg(match, matches)
       use_cache = !block || match.def.block_arg
 
       if block && match.def.block_arg
@@ -789,7 +796,7 @@ class Crystal::Call
   end
 
   # Match the given block with the given block argument specification (&block : A, B, C -> D)
-  def match_block_arg(match)
+  def match_block_arg(match, matches)
     block_arg = match.def.block_arg
     return nil, nil unless block_arg
     return nil, nil unless match.def.block_arity || match.def.uses_block_arg?
@@ -848,7 +855,7 @@ class Crystal::Call
       end
 
       yield_vars = block_arg_restriction_type.arg_types.map_with_index do |input, i|
-        Var.new("var#{i}", input)
+        Var.new("var#{i}", input.virtual_type)
       end
       output = block_arg_restriction_type.return_type
       output_type = output
@@ -915,6 +922,14 @@ class Crystal::Call
           fun_literal = call_block_arg
         else
           # Otherwise, we create a ProcLiteral and type it
+          # With mixed dispatch the same block can also be typed as an inline
+          # block. Don't let that visit overwrite the nested block variables
+          # of the proc literal (or vice versa). See #18204.
+          body = block.body
+          if block.visited? || (matches.size > 1 && matches.any? { |candidate| !candidate.def.uses_block_arg? })
+            body = body.clone
+          end
+
           if auto_unpack_needed
             yield_var_type = yield_var_type.not_nil!
             if block.args.size > yield_var_type.tuple_types.size
@@ -930,17 +945,17 @@ class Crystal::Call
               end
             end
 
-            case old_body = block.body
+            case body
             when Nop
               # do nothing
-              new_body = old_body
+              new_body = body
             when Expressions
               # multiple statements
-              new_body = old_body
+              new_body = body
               new_body.expressions[0...0] = unpack_exps
             else
               # single statement
-              unpack_exps << old_body
+              unpack_exps << body
               new_body = Expressions.new(unpack_exps)
             end
 
@@ -951,7 +966,7 @@ class Crystal::Call
               wrong_number_of "block parameters", block.args.size, fun_args.size
             end
 
-            a_def = Def.new("->", fun_args, block.body).at(block)
+            a_def = Def.new("->", fun_args, body).at(block)
             a_def.captured_block = true
           end
 
@@ -1023,7 +1038,7 @@ class Crystal::Call
           if !match.def.free_var?(output) && output.is_a?(ASTNode) && !output.is_a?(Underscore)
             begin
               lookup_node_type(match.context, output).virtual_type
-            rescue ex : Crystal::CodeError
+            rescue Crystal::CodeError
               cant_infer_block_return_type
             end
           else
@@ -1257,25 +1272,11 @@ class Crystal::Call
     {typed_def, args}
   end
 
-  def attach_subclass_observer(type : Type)
-    if subclass_notifier = @subclass_notifier
-      # If the new notifier is a subtype of (or equal to) the current one,
-      # keep observing the wider type. Migrating to the narrower type would
-      # stop us from being woken when sibling subtypes are later added to
-      # the wider one — leaving the dispatch table stale (#16947).
-      return if type.implements?(subclass_notifier)
-      subclass_notifier.as(SubclassObservable).remove_subclass_observer(self)
-    end
-
-    type.as(SubclassObservable).add_subclass_observer(self)
-    @subclass_notifier = type
-  end
-
   def super?
-    !obj && name == "super"
+    !obj && !global? && name == "super"
   end
 
   def previous_def?
-    !obj && name == "previous_def"
+    !obj && !global? && name == "previous_def"
   end
 end

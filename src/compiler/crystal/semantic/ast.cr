@@ -3,7 +3,8 @@ require "../syntax/ast"
 module Crystal
   class ASTNode
     def raise(message, inner = nil, exception_type = Crystal::TypeException)
-      ::raise exception_type.for_node(self, message, inner)
+      # NOTE: Widening type to reduce code duplication (#18183)
+      ::raise exception_type.for_node(self.as(ASTNode), message, inner)
     end
 
     def simple_literal?
@@ -641,6 +642,13 @@ module Crystal
     property fun_literal : ASTNode?
     property freeze_type : Type?
     property? visited = false
+
+    # Overrides args when unpacking introduces additional block-local parameters.
+    setter vars_to_ignore : Array(Var)?
+
+    def vars_to_ignore : Array(Var)
+      @vars_to_ignore || args
+    end
 
     getter(:break) { Var.new("%break") }
   end
