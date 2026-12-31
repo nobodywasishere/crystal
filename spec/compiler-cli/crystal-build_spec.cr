@@ -58,39 +58,33 @@ describe "`crystal build`" do
   end
 
   it "reports nonzero codegen timings when cross-compiling" do
-    with_tempfile "cross_codegen_stats.cr", "cross_codegen_stats.o" do |source, output_path|
-      File.write source, "puts 1"
-
-      result = crystal("build", "--cross-compile", "--stats", "-o", output_path, source)
+    with_tempfile "cross_codegen_stats.o" do |output_path|
+      fixture = fixture_path("empty-hello-world.cr")
+      result = crystal("build", "--prelude=empty", "--cross-compile", "--stats", "-o", output_path, fixture)
       result.should(be_success)
-      result.output.should(contain("Top 10 slowest modules:"))
-      timing = result.output.match(/ - ([\d:.]+) _main /).should_not be_nil
-      timing[1].should match(/[1-9]/)
+      result.output.should match(/ - [\d:.]*[1-9][\d:.]* _main\r?$/)
     end
   end
 
-  it "reports codegen timings with parallel compilation" do
-    with_tempfile "codegen_stats.cr" do |source|
+  it "reports timings for multiple modules with parallel codegen" do
+    with_tempfile "codegen_stats.cr", "codegen_cache" do |source, cache|
       File.write source, <<-CRYSTAL
-        class Foo
+        struct Foo
           def value
             1
           end
         end
 
-        class Bar
-          def value
-            2
-          end
-        end
-
-        Foo.new.value + Bar.new.value
+        Foo.new.value
         CRYSTAL
 
       with_temp_executable "codegen_stats" do |output_path|
-        result = crystal("build", "--stats", "--threads=2", "-o", output_path, source)
+        result = crystal("build", "--prelude=empty", "--stats", "--threads=2", "-o", output_path, source,
+          env: {"CRYSTAL_CACHE_DIR" => cache})
         result.should(be_success)
-        result.output.should(contain("Top 10 slowest modules:"))
+        result.output.should contain("Top 10 slowest modules:")
+        result.output.should match(/ - [\d:.]*[1-9][\d:.]* _main \(_main[^)]*\.bc\)/)
+        result.output.should match(/ - [\d:.]*[1-9][\d:.]* Foo /)
       end
     end
   end
